@@ -402,7 +402,19 @@ const CF = {
   showAllVersions: false,
   showFoil: false,
   classMode: false,
+  tourney: false,
 };
+/* Tournament usage data (./tournament.json). Keyed by base card name →
+   { main, side, legends }. Loaded alongside cards.json; null until then. */
+let TOURNEY = null;
+function tourneyStat(c) {
+  if (!TOURNEY || !c) return null;
+  const base = c.name
+    .replace(/\s*\([^)]*\)\s*$/, '')
+    .replace(/’/g, "'")
+    .trim();
+  return TOURNEY.cards[base] || null;
+}
 const EF = {
   type: '',
   dom: '',
@@ -859,6 +871,21 @@ async function fetchAllCards() {
     const data = await r.json();
     CARDS = Array.isArray(data) ? data : [];
     cardsLoaded = true;
+    // Tournament usage is optional — a missing/invalid file just disables
+    // the "Tournament-played" toggle rather than breaking the card grid.
+    try {
+      const tr = await fetch('./tournament.json', { cache: 'reload' });
+      if (tr.ok) {
+        const td = await tr.json();
+        if (td && td.cards) TOURNEY = td;
+      }
+    } catch (_) {
+      TOURNEY = null;
+    }
+    if (!TOURNEY) {
+      const tt = document.getElementById('tourney-toggle');
+      if (tt) tt.style.display = 'none';
+    }
     populateLegendDropdowns();
     renderCards();
     // If the page was opened via a shared #binder=... link, the viewer was
@@ -977,6 +1004,12 @@ function toggleClassSearch(on) {
       : 'Search cards by name or text…';
   const wrap = document.getElementById('class-search-toggle');
   if (wrap) wrap.classList.toggle('on', CF.classMode);
+  if (VIEW === 'cards') renderCards();
+}
+function toggleTourney(on) {
+  CF.tourney = !!on;
+  const wrap = document.getElementById('tourney-toggle');
+  if (wrap) wrap.classList.toggle('on', CF.tourney);
   if (VIEW === 'cards') renderCards();
 }
 
@@ -6431,6 +6464,7 @@ function resetFilters() {
   CF.power = [0, 4];
   CF.might = [0, 12];
   CF.classMode = false;
+  CF.tourney = false;
   document.getElementById('cs').value = '';
   const cm = document.getElementById('cs-class-mode');
   if (cm) {
@@ -6438,6 +6472,10 @@ function resetFilters() {
   }
   const wrap = document.getElementById('class-search-toggle');
   if (wrap) wrap.classList.remove('on');
+  const tm = document.getElementById('cs-tourney-mode');
+  if (tm) tm.checked = false;
+  const twrap = document.getElementById('tourney-toggle');
+  if (twrap) twrap.classList.remove('on');
   document.getElementById('cs').placeholder = 'Search cards by name or text…';
   ['energy', 'power', 'might'].forEach((n) => {
     const max = parseInt(document.getElementById('rhi-' + n).max);
@@ -6551,6 +6589,10 @@ function renderCards() {
     if (c.cost !== null && (c.cost < CF.energy[0] || c.cost > CF.energy[1])) return false;
     if (c.power !== null && (c.power < CF.power[0] || c.power > CF.power[1])) return false;
     if (c.might !== null && (c.might < CF.might[0] || c.might > CF.might[1])) return false;
+    if (CF.tourney) {
+      const t = tourneyStat(c);
+      if (!t || (!t.main && !t.side)) return false;
+    }
     return true;
   });
   const RARITY_RANK = {
@@ -6587,7 +6629,16 @@ function renderCards() {
     });
     display = [...seen.values()];
   }
-  display.sort((a, b) => a.name.localeCompare(b.name));
+  if (CF.tourney) {
+    // Most-played first; sideboard-only cards sink below main-deck ones.
+    const score = (c) => {
+      const t = tourneyStat(c) || { main: 0, side: 0 };
+      return t.main * 1000 + t.side;
+    };
+    display.sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
+  } else {
+    display.sort((a, b) => a.name.localeCompare(b.name));
+  }
   document.getElementById('res-count').textContent =
     `${display.length} card${display.length !== 1 ? 's' : ''}`;
   const g = document.getElementById('cg');
@@ -6619,8 +6670,17 @@ function renderCards() {
       const foilTag = c.isFoil
         ? `<div class="ct-foil-badge" title="Foil printing">✦ FOIL</div>`
         : '';
+      // "⚔ N" deck-count badge, only while the Tournament-played toggle is on
+      let tourneyTag = '';
+      if (CF.tourney) {
+        const t = tourneyStat(c);
+        if (t && t.main)
+          tourneyTag = `<div class="ct-tourney-badge" title="Main-decked in ${t.main} tournament deck${t.main !== 1 ? 's' : ''}">⚔ ${t.main}</div>`;
+        else if (t && t.side)
+          tourneyTag = `<div class="ct-tourney-badge ct-tourney-sb" title="Sideboard only (${t.side} deck${t.side !== 1 ? 's' : ''})">⚔ SB</div>`;
+      }
       return `<div class="ct ct-img${isBF ? ' ct-bf' : ''}${c.isFoil ? ' is-foil' : ''}" onclick="openCardModal('${safeId}')">
-      ${foilTag}
+      ${foilTag}${tourneyTag}
       ${
         c.imageUrl
           ? `<div class="ct-img-wrap"><img src="${c.imageUrl}" alt="${c.name}" loading="lazy" onerror="this.parentElement.classList.add('no-img')">${priceTag}</div>`
@@ -6744,6 +6804,19 @@ function openCardModal(cardId) {
   const inDeck = deckDeck ? (deckDeck.cards || []).find((x) => x.id === c.id) : null;
   const owned = collOwned[c.id] || 0;
   const sid = c.id.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  // Tournament usage line (spells only for now — see tournament.json meta)
+  const _t = tourneyStat(c);
+  const tourneyBlock =
+    _t && (_t.main || _t.side)
+      ? `<div class="cm-tourney">
+      <span class="cm-tourney-lbl">⚔ Tournament</span>
+      <span class="cm-tourney-val">${
+        _t.main
+          ? `${_t.main} of ${TOURNEY.meta.decks} decks`
+          : `sideboard only (${_t.side} deck${_t.side !== 1 ? 's' : ''})`
+      }${_t.legends && _t.legends.length ? ` · ${_t.legends.join(', ')}` : ''}</span>
+    </div>`
+      : '';
 
   const isBF = c.type === 'Battlefield';
   document.getElementById('card-modal-body').innerHTML = `
@@ -6772,6 +6845,7 @@ function openCardModal(cardId) {
         ${c.txt ? `<div class="cm-txt">${renderCardText(c.txt)}</div>` : ''}
         ${c.flavour ? `<div class="cm-flavour">"${c.flavour}"</div>` : ''}
         ${c.tags && c.tags.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;">${c.tags.map((t) => `<span style="font-size:11px;padding:2px 8px;border-radius:20px;background:var(--surface3);color:var(--text-muted);border:1px solid var(--border);">${t}</span>`).join('')}</div>` : ''}
+        ${tourneyBlock}
         ${priceBlock}
         ${c.artist && c.artist !== 'Unknown' ? `<div style="font-size:11px;color:var(--text-muted);margin-top:12px;border-top:1px solid var(--border);padding-top:10px;">✦ Art by ${c.artist}</div>` : ''}
       </div>
