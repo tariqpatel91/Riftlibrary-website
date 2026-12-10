@@ -3548,6 +3548,17 @@ input.sbg-cell-sub:focus {
 .gallery-card.sbg-eye-swap-card {
   cursor: pointer;
 }
+/* Matchup modal zones highlight while a card is dragged over them. */
+.sbg-eye-drop-zone {
+  border-radius: 10px;
+  transition:
+    background 0.12s,
+    box-shadow 0.12s;
+}
+.sbg-eye-drop-zone.drag-over {
+  background: rgba(200, 168, 75, 0.08);
+  box-shadow: inset 0 0 0 2px rgba(200, 168, 75, 0.55);
+}
 /* Small ribbon shown on a card that's currently visible in the OTHER zone
    relative to where it originally lives in the deck.
      IN  = card moved from SB → main (green)

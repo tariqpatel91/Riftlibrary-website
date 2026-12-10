@@ -2445,6 +2445,13 @@ function _sbgRowLabels(d) {
     .slice()
     .sort((a, b) => (a.n || '').localeCompare(b.n || ''))
     .forEach((c) => sbRows.push({ name: c.n, cnt: c.cnt }));
+  // Maybe board cards can be sided in too (section 'y', same +N convention
+  // as the sideboard).
+  const mbRows = [];
+  (d.maybeboard || [])
+    .slice()
+    .sort((a, b) => (a.n || '').localeCompare(b.n || ''))
+    .forEach((c) => mbRows.push({ name: c.n, cnt: c.cnt }));
   // Battlefields live in d.battlefields as a length-3 array; each slot is
   // {id, n} or null. Show every filled slot.
   const bfRows = [];
@@ -2458,7 +2465,13 @@ function _sbgRowLabels(d) {
     (d.champion ? 1 : 0);
   const sbTotal = (d.sideboard || []).reduce((a, c) => a + (c.cnt || 0), 0);
   const bfTotal = bfRows.length;
-  return { mainRows, sbRows, bfRows, mainTotal, sbTotal, bfTotal };
+  const mbTotal = (d.maybeboard || []).reduce((a, c) => a + (c.cnt || 0), 0);
+  return { mainRows, sbRows, mbRows, bfRows, mainTotal, sbTotal, mbTotal, bfTotal };
+}
+// Rows for a side-in/out section: 'm' main, 's' sideboard, 'y' maybe board.
+function _sbgRowsFor(d, section) {
+  const { mainRows, sbRows, mbRows } = _sbgRowLabels(d);
+  return section === 'm' ? mainRows : section === 'y' ? mbRows : sbRows;
 }
 function _sbgEsc(s) {
   return String(s == null ? '' : s)
@@ -2470,7 +2483,8 @@ function _sbgEsc(s) {
 function buildSideboardGuide(d) {
   const g = _sbgEnsure(d);
   const cols = g.matchups.length;
-  const { mainRows, sbRows, bfRows, mainTotal, sbTotal, bfTotal } = _sbgRowLabels(d);
+  const { mainRows, sbRows, mbRows, bfRows, mainTotal, sbTotal, mbTotal, bfTotal } =
+    _sbgRowLabels(d);
   // Each matchup cell is sub-divided so users can plan per-game decisions.
   // Main + sideboard → 2 sub-cells (G2, G3). Battlefields → 3 sub-cells
   // (G1, G2, G3 — battlefields are picked every game). The sub-index is
@@ -2555,6 +2569,7 @@ function buildSideboardGuide(d) {
           ${mainRows.length ? mainRows.map((row, r) => dataRow('m', r, row)).join('') : emptyRow('No cards in main deck yet.')}
           ${sectionHdr('SIDEBOARD', `${sbTotal}/10`)}
           ${sbRows.length ? sbRows.map((row, r) => dataRow('s', r, row)).join('') : emptyRow('No cards in sideboard yet.')}
+          ${mbRows.length ? sectionHdr('MAYBE BOARD', `${mbTotal}`) + mbRows.map((row, r) => dataRow('y', r, row)).join('') : ''}
           ${sectionHdr('BATTLEFIELDS', `${bfTotal}/3`)}
           ${bfRows.length ? bfRows.map((row, r) => dataRow('b', r, row)).join('') : emptyRow('No battlefields in deck yet.')}
         </tbody>
@@ -2575,7 +2590,7 @@ function downloadSideboardGuide() {
     return;
   }
   const g = _sbgEnsure(d);
-  const { mainRows, sbRows, bfRows, mainTotal, sbTotal, bfTotal } = _sbgRowLabels(d);
+  const { mainRows, sbRows, mbRows, bfRows, mainTotal, sbTotal, bfTotal } = _sbgRowLabels(d);
   const esc = _sbgEsc;
   // Read one cell, falling back to the pre-split legacy key for sub 0.
   function rd(section, r, c, sub) {
@@ -2601,7 +2616,7 @@ function downloadSideboardGuide() {
   function colHasData(c) {
     const scan = (rows, section) =>
       rows.some((row, r) => subsFor(section).some(([s]) => rd(section, r, c, s) !== ''));
-    return scan(mainRows, 'm') || scan(sbRows, 's') || scan(bfRows, 'b');
+    return scan(mainRows, 'm') || scan(sbRows, 's') || scan(mbRows, 'y') || scan(bfRows, 'b');
   }
   const cols = g.matchups
     .map((name, c) => ({ name: (name || '').trim(), c }))
@@ -2641,11 +2656,14 @@ function downloadSideboardGuide() {
   }
   const gcls = (gi) => (gi === 0 ? 'g1' : 'g2');
   // Render every card row in the section (empty cells included — the user
-  // wants the full deck + sideboard list on the printout).
+  // wants the full deck + sideboard list on the printout). The maybe board is
+  // a scratch list, so only its rows that are actually sided in get printed.
   function sectionRows(rows, section) {
-    const lblCls = section === 'm' ? 'lbl-m' : section === 's' ? 'lbl-s' : 'lbl-b';
+    const lblCls = { m: 'lbl-m', s: 'lbl-s', y: 'lbl-y' }[section] || 'lbl-b';
     return rows
       .map((row, r) => {
+        if (section === 'y' && !cols.some((o) => GAMES.some(([gi]) => rd('y', r, o.c, gi) !== '')))
+          return '';
         const champ = row.role === 'champion' ? '★ ' : '';
         const cnt = row.cnt ? `<span class="cnt">${row.cnt}</span>` : '';
         const tds = cols
@@ -2676,6 +2694,7 @@ function downloadSideboardGuide() {
             });
           add(mainRows, 'm');
           add(sbRows, 's');
+          add(mbRows, 'y');
           return `<td class="${gcls(gi)} ${kind}">${n || ''}</td>`;
         }).join('')
       )
@@ -2685,6 +2704,7 @@ function downloadSideboardGuide() {
 
   const mainHtml = sectionRows(mainRows, 'm');
   const sbHtml = sectionRows(sbRows, 's');
+  const mbHtml = sectionRows(mbRows, 'y');
   const bfHtml = sectionRows(bfRows, 'b');
   const span = cols.length * GAMES.length + 1;
   const colgroup = `<colgroup><col class="lblcol">${cols.map(() => GAMES.map(() => '<col class="mucol">').join('')).join('')}</colgroup>`;
@@ -2701,12 +2721,13 @@ function downloadSideboardGuide() {
   let body = '';
   if (mainHtml) body += sec('main', 'Main Deck', `${mainTotal}/40`) + mainHtml;
   if (sbHtml) body += sec('sb', 'Sideboard', `${sbTotal}/10`) + sbHtml;
+  if (mbHtml) body += sec('mb', 'Maybe Board') + mbHtml;
   if (bfHtml) body += sec('bf', 'Battlefields', `${bfTotal}/3`) + bfHtml;
   if (!body) {
     toast('Add cards to the deck first');
     return;
   }
-  if (mainHtml || sbHtml) body += totalsRow('In ▸', 'in') + totalsRow('Out ▸', 'out');
+  if (mainHtml || sbHtml || mbHtml) body += totalsRow('In ▸', 'in') + totalsRow('Out ▸', 'out');
 
   const deckName = d.name || 'My Deck';
   const legend = (d.cards || []).filter((c) => c.t === 'Legend')[0];
@@ -2737,11 +2758,13 @@ function downloadSideboardGuide() {
     th.rowlbl{text-align:left;font-weight:normal;background:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
     th.rowlbl.lbl-m{background:#dce6f1;}
     th.rowlbl.lbl-s{background:#e2efda;}
+    th.rowlbl.lbl-y{background:#ead1dc;}
     th.rowlbl.lbl-b{background:#fff2cc;}
     th.rowlbl .cnt{color:#666;margin-left:5px;font-size:8px;}
     tr.sec th{text-align:left;font-weight:bold;font-size:10px;text-transform:uppercase;letter-spacing:.04em;}
     tr.sec.main th{background:#9fc5e8;}
     tr.sec.sb th{background:#b6d7a8;}
+    tr.sec.mb th{background:#d5a6bd;}
     tr.sec.bf th{background:#ffe599;}
     tr.sec small{font-weight:normal;color:#333;text-transform:none;letter-spacing:0;}
     td.out{background:#f4cccc;font-weight:bold;}
@@ -2870,12 +2893,11 @@ function _sbgFormatDelta(n, positiveSign) {
 function _sbgEyeAdjust(section, name, direction) {
   if (ddReadOnly) return;
   // direction: +1 or -1 added to current signed value, then clamped.
-  // section: 'm' (main) or 's' (sideboard).
+  // section: 'm' (main), 's' (sideboard) or 'y' (maybe board).
   const d = myDecks.find((x) => x.id === activeDeckId);
   if (!d) return;
   const g = _sbgEnsure(d);
-  const { mainRows, sbRows } = _sbgRowLabels(d);
-  const rows = section === 'm' ? mainRows : sbRows;
+  const rows = _sbgRowsFor(d, section);
   const r = _sbgRowIndexFor(rows, name);
   if (r < 0) return;
   const key = `${section}|${r}|${_sbgEye.col}|${_sbgEye.sub}`;
@@ -2883,13 +2905,13 @@ function _sbgEyeAdjust(section, name, direction) {
   let next = cur + direction;
   // Clamps:
   //   Main deck card: only negative (siding out). Cap by how many copies exist.
-  //   Sideboard card: only positive (siding in). Cap by sideboard count.
+  //   Sideboard / maybe card: only positive (siding in). Cap by its count.
   const row = rows[r];
   const max = row.cnt || 0;
   if (section === 'm') next = Math.min(0, Math.max(-max, next));
   else next = Math.max(0, Math.min(max, next));
   if (next === 0) delete g.cells[key];
-  else g.cells[key] = section === 's' ? _sbgFormatDelta(next, true) : String(next);
+  else g.cells[key] = section === 'm' ? String(next) : _sbgFormatDelta(next, true);
   persist();
   _sbgRenderEyeModal();
 }
@@ -2897,11 +2919,47 @@ function _sbgEyeCellValue(section, name) {
   const d = myDecks.find((x) => x.id === activeDeckId);
   if (!d) return 0;
   const g = _sbgEnsure(d);
-  const { mainRows, sbRows } = _sbgRowLabels(d);
-  const rows = section === 'm' ? mainRows : sbRows;
+  const rows = _sbgRowsFor(d, section);
   const r = _sbgRowIndexFor(rows, name);
   if (r < 0) return 0;
   return _sbgParseDelta(g.cells[`${section}|${r}|${_sbgEye.col}|${_sbgEye.sub}`]);
+}
+// Drag-and-drop in the matchup modal. Dragging a card across the main-deck /
+// out-of-deck boundary does the same one-copy move as clicking it: main →
+// sideboard or maybe board sides a copy out; sideboard or maybe board → main
+// sides a copy in.
+let _sbgEyeDrag = null;
+function _sbgEyeDragStart(e, section, name, dir, from) {
+  _sbgEyeDrag = { section, name, dir, from };
+  e.dataTransfer.effectAllowed = 'move';
+  try {
+    e.dataTransfer.setData('text/plain', name);
+  } catch (_) {}
+}
+function _sbgEyeDragEnd() {
+  _sbgEyeDrag = null;
+  document
+    .querySelectorAll('.sbg-eye-drop-zone.drag-over')
+    .forEach((z) => z.classList.remove('drag-over'));
+}
+function _sbgEyeCanDrop(zone) {
+  return !!_sbgEyeDrag && (_sbgEyeDrag.from === 'm') !== (zone === 'm');
+}
+function _sbgEyeDragOver(e, zone) {
+  if (!_sbgEyeCanDrop(zone)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
+  e.currentTarget.classList.add('drag-over');
+}
+function _sbgEyeDragLeave(e) {
+  if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.classList.remove('drag-over');
+}
+function _sbgEyeDrop(e, zone) {
+  e.preventDefault();
+  const drag = _sbgEyeDrag;
+  const ok = _sbgEyeCanDrop(zone);
+  _sbgEyeDragEnd();
+  if (ok) _sbgEyeAdjust(drag.section, drag.name, drag.dir);
 }
 function _sbgRenderEyeModal() {
   const d = myDecks.find((x) => x.id === activeDeckId);
@@ -2933,6 +2991,7 @@ function _sbgRenderEyeModal() {
     .slice()
     .sort(cmp);
   const sb = (d.sideboard || []).slice().sort(cmp);
+  const maybe = (d.maybeboard || []).slice().sort(cmp);
   const battlefields = (d.battlefields || []).filter(Boolean);
   // Build the "effective" deck state: each main card's count is reduced by
   // its side-out delta; the missing copies move to the SB display. Each SB
@@ -2941,7 +3000,8 @@ function _sbgRenderEyeModal() {
   // click handlers know which row's delta to adjust.
   function buildEffective() {
     const effMain = [],
-      effSb = [];
+      effSb = [],
+      effMb = [];
     mainDeck.forEach((c) => {
       const delta = _sbgEyeCellValue('m', c.n); // <=0
       const remain = (c.cnt || 1) + delta;
@@ -2956,11 +3016,19 @@ function _sbgRenderEyeModal() {
       if (remain > 0) effSb.push({ ...c, cnt: remain, origin: 's', moved: false });
       if (moved > 0) effMain.push({ ...c, cnt: moved, origin: 's', moved: true });
     });
+    // Maybe board works like the sideboard: copies sided in show in main.
+    maybe.forEach((c) => {
+      const delta = _sbgEyeCellValue('y', c.n); // >=0
+      const remain = (c.cnt || 1) - delta;
+      if (remain > 0) effMb.push({ ...c, cnt: remain, origin: 'y', moved: false });
+      if (delta > 0) effMain.push({ ...c, cnt: delta, origin: 'y', moved: true });
+    });
     effMain.sort(cmp);
     effSb.sort(cmp);
-    return { effMain, effSb };
+    effMb.sort(cmp);
+    return { effMain, effSb, effMb };
   }
-  const { effMain, effSb } = buildEffective();
+  const { effMain, effSb, effMb } = buildEffective();
   // Static (read-only) tile — only used for Champion in this modal.
   function gcards(entries) {
     return entries
@@ -2986,6 +3054,8 @@ function _sbgRenderEyeModal() {
   //     display 's', origin 'm' → delta += 1 (return to main)     → dir +1 for 'm' row
   //     display 's', origin 's' → delta += 1 (side it in)         → dir +1 for 's' row
   //     display 'm', origin 's' → delta -= 1 (return to SB)       → dir -1 for 's' row
+  //   Origin 'y' (maybe board) behaves exactly like 's'.
+  // The same move is also available by dragging the card to the other zone.
   function _clickAttrs(entry, displaySection) {
     if (ddReadOnly) return '';
     const safeName = _sbgEsc(entry.n).replace(/'/g, "\\'");
@@ -2993,8 +3063,19 @@ function _sbgRenderEyeModal() {
     let dir,
       rowSection = o;
     if (o === 'm') dir = displaySection === 'm' ? -1 : 1;
-    else dir = displaySection === 's' ? 1 : -1;
-    return `onclick="_sbgEyeAdjust('${rowSection}','${safeName}',${dir})" oncontextmenu="event.preventDefault();_sbgEyeAdjust('${rowSection}','${safeName}',${-dir})"`;
+    else dir = displaySection === o ? 1 : -1;
+    return `draggable="true" ondragstart="_sbgEyeDragStart(event,'${rowSection}','${safeName}',${dir},'${displaySection}')" ondragend="_sbgEyeDragEnd()" onclick="_sbgEyeAdjust('${rowSection}','${safeName}',${dir})" oncontextmenu="event.preventDefault();_sbgEyeAdjust('${rowSection}','${safeName}',${-dir})"`;
+  }
+  // Drop-target attributes for a zone of the modal ('m', 's' or 'y').
+  function _dropAttrs(zone) {
+    if (ddReadOnly) return '';
+    return `ondragover="_sbgEyeDragOver(event,'${zone}')" ondragleave="_sbgEyeDragLeave(event)" ondrop="_sbgEyeDrop(event,'${zone}')"`;
+  }
+  function _swapTitle(entry, displaySection) {
+    if (ddReadOnly) return entry.n;
+    return displaySection === 'm'
+      ? `${entry.n} — click or drag out to side out · right-click to undo`
+      : `${entry.n} — click or drag to the main deck to side in · right-click to undo`;
   }
   // Interactive gallery tile — ONE tile per unique card with a stack badge.
   function gcardsSwap(entries, displaySection) {
@@ -3012,18 +3093,16 @@ function _sbgRenderEyeModal() {
         const movedBadge = entry.moved
           ? `<div class="sbg-eye-moved-tag sbg-eye-moved-${movedDir.toLowerCase()}">${movedDir}</div>`
           : '';
-        const title = ddReadOnly
-          ? entry.n
-          : displaySection === 'm'
-            ? `${entry.n} — click to side out · right-click to undo`
-            : `${entry.n} — click to side in · right-click to undo`;
+        const title = _swapTitle(entry, displaySection);
         return `<div class="gallery-card sbg-eye-swap-card${entry.moved ? ' sbg-eye-moved' : ''}" title="${_sbgEsc(title)}" ${_clickAttrs(entry, displaySection)}>${imgInner}${stackBadge}${movedBadge}</div>`;
       })
       .join('');
   }
-  function section(label, tally, html, extraClass) {
+  function section(label, tally, html, zone) {
     const tallyHtml = tally != null ? `<span class="gallery-section-tally">${tally}</span>` : '';
-    return `<div class="gallery-section${extraClass ? ' ' + extraClass : ''}"><div class="gallery-section-hdr">${label}${tallyHtml}</div><div class="cards-gallery-view">${html}</div></div>`;
+    if (!html)
+      html = `<div style="padding:14px;text-align:center;color:var(--text-muted);font-size:12px;opacity:0.6;">No cards in ${label.toLowerCase()} after this matchup's swaps.</div>`;
+    return `<div class="gallery-section sbg-eye-drop-zone" ${_dropAttrs(zone)}><div class="gallery-section-hdr">${label}${tallyHtml}</div><div class="cards-gallery-view">${html}</div></div>`;
   }
   // Group cards by type for the Visual layout.
   function groupByType(list) {
@@ -3049,11 +3128,7 @@ function _sbgRenderEyeModal() {
     const full = CARDS.find((c) => c.id === entry.id);
     const img = full ? full.imageUrl : '';
     const total = entry.cnt || 1;
-    const title = ddReadOnly
-      ? entry.n
-      : displaySection === 'm'
-        ? `${entry.n} — click to side out · right-click to undo`
-        : `${entry.n} — click to side in · right-click to undo`;
+    const title = _swapTitle(entry, displaySection);
     // Each individual stacked tile carries its own OUT/IN tag and accent
     // outline when this group represents copies moved from the other zone.
     const movedDir = displaySection === 's' ? 'OUT' : 'IN';
@@ -3077,8 +3152,8 @@ function _sbgRenderEyeModal() {
   // subheaders at all — one flat grid.
   function typeGroupedSection(label, tally, list, displaySection) {
     let inner = '';
-    if (displaySection === 's') {
-      // Sideboard — single flat grid, no type subheaders.
+    if (displaySection !== 'm') {
+      // Sideboard / maybe board — single flat grid, no type subheaders.
       if (list.length) {
         inner = `<div class="deck-type-auto-grid sbg-eye-visual-grid">${list.map((c) => colStack(c, displaySection)).join('')}</div>`;
       }
@@ -3109,7 +3184,7 @@ function _sbgRenderEyeModal() {
     if (!inner)
       inner = `<div style="padding:14px;text-align:center;color:var(--text-muted);font-size:12px;opacity:0.6;">No cards in ${label.toLowerCase()} after this matchup's swaps.</div>`;
     const tallyHtml = tally != null ? `<span class="gallery-section-tally">${tally}</span>` : '';
-    return `<div class="gallery-section"><div class="gallery-section-hdr">${label}${tallyHtml}</div>${inner}</div>`;
+    return `<div class="gallery-section sbg-eye-drop-zone" ${_dropAttrs(displaySection)}><div class="gallery-section-hdr">${label}${tallyHtml}</div>${inner}</div>`;
   }
   const champCnt = champion.length;
   // Effective totals — reflect copies after the planned swaps are applied,
@@ -3120,6 +3195,7 @@ function _sbgRenderEyeModal() {
   const mainCnt = effMain.reduce((a, c) => a + (c.cnt || 1), 0);
   const mainMax = d.champion ? 39 : 40;
   const sbCnt = effSb.reduce((a, c) => a + (c.cnt || 1), 0);
+  const mbCnt = effMb.reduce((a, c) => a + (c.cnt || 1), 0);
   // BF picks live in the BATTLEFIELDS section of d.sbGuide.cells. The modal
   // sub maps to the BF sub-cell: G2 (sub 0) → BF sub 1, G3 (sub 1) → BF
   // sub 2 (BF cells are split G1/G2/G3, indices 0/1/2).
@@ -3148,9 +3224,11 @@ function _sbgRenderEyeModal() {
   if (_sbgEye.view === 'visual') {
     bodyHtml += typeGroupedSection('Main Deck', `${mainCnt}/${mainMax}`, effMain, 'm');
     bodyHtml += typeGroupedSection('Sideboard', `${sbCnt}/10`, effSb, 's');
+    if (maybe.length) bodyHtml += typeGroupedSection('Maybe Board', `${mbCnt}`, effMb, 'y');
   } else {
-    bodyHtml += section('Main Deck', `${mainCnt}/${mainMax}`, gcardsSwap(effMain, 'm'));
-    bodyHtml += section('Sideboard', `${sbCnt}/10`, gcardsSwap(effSb, 's'));
+    bodyHtml += section('Main Deck', `${mainCnt}/${mainMax}`, gcardsSwap(effMain, 'm'), 'm');
+    bodyHtml += section('Sideboard', `${sbCnt}/10`, gcardsSwap(effSb, 's'), 's');
+    if (maybe.length) bodyHtml += section('Maybe Board', `${mbCnt}`, gcardsSwap(effMb, 'y'), 'y');
   }
   const galleryBody = `<div class="gallery-all-sections${_sbgEye.view === 'visual' ? ' sbg-eye-mode-visual' : ''}">${bodyHtml}</div>`;
   // Running totals for header — total copies that have been moved out of
@@ -3163,6 +3241,10 @@ function _sbgRenderEyeModal() {
   });
   sb.forEach((c) => {
     const v = _sbgEyeCellValue('s', c.n);
+    if (v > 0) totalIn += v;
+  });
+  maybe.forEach((c) => {
+    const v = _sbgEyeCellValue('y', c.n);
     if (v > 0) totalIn += v;
   });
   const balance = totalIn - totalOut;
@@ -3216,7 +3298,7 @@ function _sbgRenderEyeModal() {
       <span class="sbg-eye-stat">In <strong>${totalIn}</strong></span>
       <span class="sbg-eye-stat">Out <strong>${totalOut}</strong></span>
       <span class="sbg-eye-stat ${balanceCls}">${balanceText}</span>
-      <span class="sbg-eye-hint">${ddReadOnly ? 'Read-only view of this matchup’s post-board plan.' : 'Click a card in the main deck to side it out · click a sideboard card to side it in · right-click to undo.'}</span>
+      <span class="sbg-eye-hint">${ddReadOnly ? 'Read-only view of this matchup’s post-board plan.' : 'Click or drag a main-deck card out to side it out · click or drag a sideboard / maybe board card into the main deck to side it in · right-click to undo.'}</span>
     </div>
     <div class="sbg-eye-body">${galleryBody}</div>
     <div class="sbg-eye-resize sbg-eye-resize-right" title="Drag to resize width"></div>
@@ -10734,6 +10816,9 @@ async function syncCloudDecks() {
           // cloud copy; keep the local one instead of wiping it.
           if (!merged.sbGuide && myDecks[localIdx].sbGuide)
             merged.sbGuide = myDecks[localIdx].sbGuide;
+          // Same for the maybe board, which the guide can now side in from.
+          if (!merged.maybeboard && myDecks[localIdx].maybeboard)
+            merged.maybeboard = myDecks[localIdx].maybeboard;
           myDecks[localIdx] = merged;
         }
       } else {
@@ -10782,6 +10867,7 @@ function cloudToLocal(cd) {
     updated_at: cd.updated_at,
     sideboardNotes: d.sideboardNotes || '',
     sideboard: d.sideboard || [],
+    maybeboard: d.maybeboard || undefined,
     results: d.results || [],
     cards: d.cards || [],
     battlefields: d.battlefields || [null, null, null],
@@ -10804,6 +10890,7 @@ function localToCloud(local) {
       desc: local.desc || '',
       cards: local.cards || [],
       sideboard: local.sideboard || [],
+      maybeboard: local.maybeboard || [],
       sideboardNotes: local.sideboardNotes || '',
       results: local.results || [],
       battlefields: local.battlefields || [null, null, null],
